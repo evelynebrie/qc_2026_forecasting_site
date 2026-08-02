@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quebec 2026 — news-vs-polls forecast</title>
+<style>
+  :root { --fg:#1a1a1a; --bg:#fff; --grid:#e6e6e6; --muted:#666; }
+  @media (prefers-color-scheme: dark){
+    :root { --fg:#eaeaea; --bg:#151515; --grid:#333; --muted:#999; }
+  }
+  body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);
+       background:var(--bg);margin:0;padding:1.2rem;max-width:1100px;margin:auto}
+  h1{font-size:1.4rem;margin:.2rem 0}
+  h2{font-size:1.1rem;margin:1.4rem 0 .4rem}
+  .muted{color:var(--muted)}
+  .controls{display:flex;flex-wrap:wrap;gap:.6rem;margin:.6rem 0}
+  .controls label{display:inline-flex;align-items:center;gap:.25rem;
+                  border:1px solid var(--grid);border-radius:1rem;padding:.1rem .5rem}
+  .chartwrap{overflow-x:auto}
+  svg{max-width:100%;height:auto;display:block}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{border-bottom:1px solid var(--grid);padding:.3rem .4rem;text-align:left;
+        vertical-align:top}
+  th{cursor:pointer;position:sticky;top:0;background:var(--bg)}
+  .filters{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0}
+  input,select{background:var(--bg);color:var(--fg);border:1px solid var(--grid);
+               border-radius:.3rem;padding:.2rem .4rem}
+  details>summary{cursor:pointer}
+  .pill{border:1px solid var(--grid);border-radius:1rem;padding:.05rem .4rem;font-size:12px}
+  .drop{color:#b00} .keep{color:#0a0}
+  footer{margin-top:2rem;color:var(--muted);font-size:12px}
+  .scorebar{height:.8rem;background:var(--grid);border-radius:.4rem;overflow:hidden}
+  .scorebar>div{height:100%}
+</style>
+</head>
+<body>
+<h1>Quebec 2026 — does reading the news beat reading the polls?</h1>
+<p class="muted">A daily, preregistered experiment. Three LLMs estimate Quebec
+provincial vote intention; a statistical layer owns all uncertainty. Poll data
+credited to <a href="https://qc125.com">Qc125</a> and shown for comparison only —
+never used as model input. <span id="gen"></span></p>
+
+<h2>Vote share over time</h2>
+<div class="controls" id="partyToggles"></div>
+<div class="controls" id="sourceToggles"></div>
+<div class="chartwrap"><svg id="chart" viewBox="0 0 960 460" width="960" height="460"></svg></div>
+<p class="muted" id="legend"></p>
+
+<h2>Running absolute error by source <span class="muted">(the scoreboard)</span></h2>
+<div id="scoreboard"></div>
+<p class="muted" id="abline"></p>
+
+<h2>What fed the forecast</h2>
+<div class="filters">
+  <input id="q" placeholder="search…">
+  <select id="tab">
+    <option value="polls">Polls</option>
+    <option value="articles">Articles</option>
+    <option value="events">Events</option>
+    <option value="reasoning">Predictions &amp; reasoning</option>
+  </select>
+</div>
+<div id="tablewrap"></div>
+
+<footer>
+  Generated automatically. Source and method:
+  <a href="https://github.com/evelynebrie/qc_2026_forecasting">repository</a> ·
+  Preregistration frozen before first run. Poll data © Qc125.
+</footer>
+
+<script>
+const DATA = {"generated": "2026-08-02T10:19:46.926783-04:00", "election_date": "2026-10-05", "writ_date": "2026-09-01", "parties": ["CAQ", "PLQ", "QS", "PQ", "PCQ"], "party_colours": {"CAQ": "#00aeef", "PLQ": "#d71920", "QS": "#ff5605", "PQ": "#0b1e60", "PCQ": "#5b2a86"}, "polls": [], "projection": [], "nowcast": [], "predictions": [], "scores": [], "articles": [], "events": [], "reasoning": [], "scoreboard": {}, "ab": {"n_pairs": 0, "mean_diff": null, "boot_ci_low": null, "boot_ci_high": null, "boot_p": null, "note": "no paired observations yet"}};
+const C = DATA.party_colours;
+document.getElementById('gen').textContent = 'Last built ' + DATA.generated;
+
+/* ---------- chart ---------- */
+const W=960,H=460,M={l:40,r:60,t:20,b:30};
+const svg=document.getElementById('chart');
+const shown={parties:new Set(DATA.parties),
+             sources:new Set(['polls','nowcast','qc125','models'])};
+
+function allDates(){
+  const ds=[];
+  DATA.polls.forEach(p=>ds.push(p.poll_date));
+  DATA.nowcast.forEach(n=>ds.push(n.date));
+  DATA.predictions.forEach(p=>ds.push(p.run_date));
+  ds.push(DATA.election_date); ds.push(DATA.writ_date);
+  return ds.filter(Boolean).sort();
+}
+function x(d,minT,maxT){ return M.l + (Date.parse(d)-minT)/(maxT-minT)*(W-M.l-M.r); }
+function y(v){ const max=50; return M.t + (1-v/max)*(H-M.t-M.b); }
+
+function draw(){
+  const ds=allDates(); if(!ds.length){return;}
+  const minT=Date.parse(ds[0]), maxT=Date.parse(DATA.election_date);
+  let s='';
+  // gridlines
+  for(let v=0;v<=50;v+=10){ const yy=y(v);
+    s+=`<line x1="${M.l}" y1="${yy}" x2="${W-M.r}" y2="${yy}" stroke="var(--grid)"/>`;
+    s+=`<text x="${M.l-6}" y="${yy+3}" text-anchor="end" fill="var(--muted)" font-size="10">${v}%</text>`;
+  }
+  // writ + election markers
+  const xw=x(DATA.writ_date,minT,maxT), xe=x(DATA.election_date,minT,maxT);
+  s+=`<line x1="${xw}" y1="${M.t}" x2="${xw}" y2="${H-M.b}" stroke="var(--muted)" stroke-dasharray="4 3"/>`;
+  s+=`<text x="${xw+3}" y="${M.t+10}" fill="var(--muted)" font-size="10">writ</text>`;
+  s+=`<line x1="${xe}" y1="${M.t}" x2="${xe}" y2="${H-M.b}" stroke="var(--muted)"/>`;
+  s+=`<text x="${xe-3}" y="${M.t+10}" text-anchor="end" fill="var(--muted)" font-size="10">election</text>`;
+
+  DATA.parties.forEach(P=>{
+    if(!shown.parties.has(P)) return;
+    const col=C[P];
+    // nowcast band + line
+    if(shown.sources.has('nowcast')){
+      const pts=DATA.nowcast.filter(n=>n[P]!=null);
+      if(pts.length){
+        let up='',dn='';
+        pts.forEach(n=>{ up+=`${x(n.date,minT,maxT)},${y(n[P]+1.28*(n[P+'_sig']||0))} `; });
+        for(let i=pts.length-1;i>=0;i--){const n=pts[i];
+          dn+=`${x(n.date,minT,maxT)},${y(n[P]-1.28*(n[P+'_sig']||0))} `;}
+        s+=`<polygon points="${up}${dn}" fill="${col}" opacity="0.12"/>`;
+        let line=pts.map(n=>`${x(n.date,minT,maxT)},${y(n[P])}`).join(' ');
+        s+=`<polyline points="${line}" fill="none" stroke="${col}" stroke-width="2"/>`;
+      }
+    }
+    // raw poll dots sized by sqrt(sample)
+    if(shown.sources.has('polls')){
+      DATA.polls.filter(p=>!p.is_election && p[P.toLowerCase()]!=null).forEach(p=>{
+        const r=Math.max(1.5,Math.sqrt(p.sample||400)/22);
+        s+=`<circle cx="${x(p.poll_date,minT,maxT)}" cy="${y(p[P.toLowerCase()])}" r="${r}" fill="${col}" opacity="0.5"/>`;
+      });
+    }
+    // qc125 stepped projection, markers on update dates only
+    if(shown.sources.has('qc125') && DATA.projection.length){
+      let prev=null,path='';
+      DATA.projection.filter(q=>q[P.toLowerCase()]!=null).forEach(q=>{
+        const xx=x(q.update_date,minT,maxT),yy=y(q[P.toLowerCase()]);
+        if(prev){ path+=`L ${xx} ${prev} `; }
+        path+=(prev?'':'M ')+`${xx} ${yy} `; prev=yy;
+        s+=`<rect x="${xx-2}" y="${yy-2}" width="4" height="4" fill="${col}"/>`;
+      });
+      s+=`<path d="${path}" fill="none" stroke="${col}" stroke-width="1" stroke-dasharray="2 2" opacity="0.8"/>`;
+    }
+    // model predictions as gapped dots (arm B), no interpolation
+    if(shown.sources.has('models')){
+      DATA.predictions.filter(p=>p.arm==='B' && p.party_code===P).forEach(p=>{
+        s+=`<circle cx="${x(p.run_date,minT,maxT)}" cy="${y(p.pred)}" r="2.5" fill="none" stroke="${col}" stroke-width="1.5"/>`;
+      });
+    }
+  });
+  svg.innerHTML=s;
+}
+
+function buildToggles(){
+  const pt=document.getElementById('partyToggles');
+  DATA.parties.forEach(P=>{
+    const l=document.createElement('label');
+    l.innerHTML=`<input type="checkbox" checked><span style="color:${C[P]}">■</span>${P}`;
+    l.querySelector('input').onchange=e=>{e.target.checked?shown.parties.add(P):shown.parties.delete(P);draw();};
+    pt.appendChild(l);
+  });
+  const st=document.getElementById('sourceToggles');
+  [['polls','raw polls'],['nowcast','our nowcast'],['qc125','Qc125 projection'],['models','model predictions (arm B)']].forEach(([k,label])=>{
+    const l=document.createElement('label');
+    l.innerHTML=`<input type="checkbox" checked>${label}`;
+    l.querySelector('input').onchange=e=>{e.target.checked?shown.sources.add(k):shown.sources.delete(k);draw();};
+    st.appendChild(l);
+  });
+}
+
+/* ---------- scoreboard ---------- */
+function scoreboard(){
+  const el=document.getElementById('scoreboard');
+  const entries=Object.entries(DATA.scoreboard);
+  if(!entries.length){el.innerHTML='<p class="muted">No predictions have resolved yet — fills in as the h7 targets mature.</p>';}
+  else{
+    const maxMae=Math.max(...entries.map(([,v])=>v.mae),1);
+    el.innerHTML='<table><tr><th>source</th><th>runs</th><th>MAE (pts)</th><th></th></tr>'+
+      entries.sort((a,b)=>a[1].mae-b[1].mae).map(([k,v])=>
+        `<tr><td>${k}</td><td>${v.n}</td><td>${v.mae.toFixed(2)}</td>
+         <td style="width:40%"><div class="scorebar"><div style="width:${100*v.mae/maxMae}%;background:#888"></div></div></td></tr>`).join('')+'</table>';
+  }
+  const ab=DATA.ab;
+  document.getElementById('abline').textContent =
+    ab.n_pairs? `A/B (B−A) mean Δ=${ab.mean_diff.toFixed(3)} pts, 95% block-bootstrap CI [${ab.boot_ci_low.toFixed(3)}, ${ab.boot_ci_high.toFixed(3)}], p=${ab.boot_p.toFixed(3)}, n=${ab.n_pairs}. ${ab.note}`
+    : 'A/B contrast: no paired observations resolved yet.';
+}
+
+/* ---------- table ---------- */
+let sortKey=null,sortDir=1;
+function table(){
+  const tab=document.getElementById('tab').value;
+  const q=document.getElementById('q').value.toLowerCase();
+  let cols=[],rows=[];
+  if(tab==='polls'){cols=['poll_date','firm','sample','CAQ','PLQ','QS','PQ','PCQ','source'];
+    rows=DATA.polls.map(p=>({poll_date:p.poll_date,firm:p.firm,sample:p.sample,
+      CAQ:p.caq,PLQ:p.plq,QS:p.qs,PQ:p.pq,PCQ:p.pcq,
+      source:p.source_pdf||p.source_url||''}));}
+  else if(tab==='articles'){cols=['published','outlet','headline','triage_decision','triage_reason'];
+    rows=DATA.articles.map(a=>({published:a.published,outlet:a.outlet,headline:a.headline,
+      triage_decision:a.triage_decision,triage_reason:a.triage_reason,url:a.url}));}
+  else if(tab==='events'){cols=['run_date','model','arm','summary','mechanism','affected','est_points','already_priced'];
+    rows=DATA.events;}
+  else{cols=['run_date','model','arm','draw','valid','reasoning'];rows=DATA.reasoning;}
+  rows=rows.filter(r=>JSON.stringify(r).toLowerCase().includes(q));
+  if(sortKey){rows.sort((a,b)=>((a[sortKey]??'')>(b[sortKey]??'')?1:-1)*sortDir);}
+  let h='<table><tr>'+cols.map(c=>`<th data-k="${c}">${c}</th>`).join('')+'</tr>';
+  rows.forEach(r=>{
+    h+='<tr>'+cols.map(c=>{
+      let v=r[c];
+      if(c==='reasoning'){return `<td><details><summary>${(v||'').slice(0,60)}…</summary>${(v||'').replace(/</g,'&lt;')}${r.valid?'':' <span class="pill drop">REJECTED: '+(r.reject_reason||'')+'</span>'}</details></td>`;}
+      if(c==='triage_decision'){return `<td class="${v==='keep'?'keep':'drop'}">${v||''}</td>`;}
+      if(c==='source'&&v){return `<td><a href="${v}">source</a></td>`;}
+      if(c==='headline'&&r.url){return `<td><a href="${r.url}">${v||''}</a></td>`;}
+      return `<td>${v==null?'':(''+v).replace(/</g,'&lt;')}</td>`;
+    }).join('')+'</tr>';
+  });
+  h+='</table>';
+  const wrap=document.getElementById('tablewrap'); wrap.innerHTML=h;
+  wrap.querySelectorAll('th').forEach(th=>th.onclick=()=>{
+    const k=th.dataset.k; sortDir=(sortKey===k)?-sortDir:1; sortKey=k; table();});
+}
+
+buildToggles(); draw(); scoreboard(); table();
+document.getElementById('q').oninput=table;
+document.getElementById('tab').onchange=()=>{sortKey=null;table();};
+</script>
+</body>
+</html>
